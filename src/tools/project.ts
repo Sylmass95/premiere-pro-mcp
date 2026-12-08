@@ -81,11 +81,17 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
             type: "string",
             description: "Full file path to the .prproj file",
           },
+          suppress_conversion_dialog: {
+            type: "boolean",
+            description:
+              "Open a project of an older Premiere version without the modal Convert Project dialog (openDocument's suppressConversionDialog). Premiere then opens a converted copy <name>_1.prproj; only pass it once the user agreed to the conversion.",
+          },
         },
         required: ["path"],
       },
-      handler: async (args: { path: string }) => {
+      handler: async (args: { path: string; suppress_conversion_dialog?: boolean }) => {
         const target = escapeForExtendScript(args.path);
+        const suppress = args.suppress_conversion_dialog ? "true" : "false";
         const script = buildToolScript(`
           if (!(new File("${target}")).exists) return __error("Project file not found: ${target}");
           var existing = __findOpenProject("${target}");
@@ -117,7 +123,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
               }
             }
           } else if (!existing) {
-            opened = app.openDocument("${target}");
+            opened = ${suppress} ? app.openDocument("${target}", true) : app.openDocument("${target}");
           }
           var project = app.project;
           if (!project || __normProjectPath(project.path) !== __normProjectPath("${target}")) {

@@ -113,6 +113,17 @@ describe("project lifecycle tools", () => {
     await expect(tools.close_project.handler({ project_path: "/p/Missing.prproj" })).resolves.toMatchObject({ success: false, error: expect.stringContaining("No open project") });
   });
 
+  it("suppresses the Convert Project dialog only when asked", async () => {
+    const { app, open, main } = host();
+    open.splice(1, 1);
+    app.project = main;
+    const calls: unknown[][] = [];
+    app.openDocument = (...args: unknown[]) => { calls.push(args); return false; };
+    await tools.open_project.handler({ path: "/p/Other.prproj" });
+    await tools.open_project.handler({ path: "/p/Other.prproj", suppress_conversion_dialog: true });
+    expect(calls).toEqual([["/p/Other.prproj"], ["/p/Other.prproj", true]]);
+  });
+
   it("fails honestly for a missing project file", async () => {
     host();
     await expect(tools.open_project.handler({ path: "/p/Nope.prproj" })).resolves.toMatchObject({ success: false, error: expect.stringContaining("not found") });

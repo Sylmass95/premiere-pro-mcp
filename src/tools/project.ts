@@ -86,13 +86,57 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
             description:
               "Open a project of an older Premiere version without the modal Convert Project dialog (openDocument's suppressConversionDialog). Premiere then opens a converted copy <name>_1.prproj; only pass it once the user agreed to the conversion.",
           },
+          relink_from: {
+            type: "array",
+            items: { type: "string", minLength: 1 },
+            maxItems: 16,
+            description:
+              "Folders the project's media were in before the project folder moved: opened without the Link Media dialog (bypassLocateFileDialog), then every project item whose media path is under one of them is relinked (changeMediaPath) to the same path under relink_to when that file exists. Reports relinked / failed.",
+          },
+          relink_to: { type: "string", minLength: 1, description: "Folder replacing relink_from in the media paths" },
         },
         required: ["path"],
       },
-      handler: async (args: { path: string; suppress_conversion_dialog?: boolean }) => {
+      handler: async (args: { path: string; suppress_conversion_dialog?: boolean; relink_from?: string[]; relink_to?: string }) => {
         const target = escapeForExtendScript(args.path);
         const suppress = args.suppress_conversion_dialog ? "true" : "false";
+        const relinkFrom = args.relink_to ? (args.relink_from ?? []) : [];
+        const relinkList = `[${relinkFrom.map((f) => `"${escapeForExtendScript(f)}"`).join(", ")}]`;
+        const relinkTo = escapeForExtendScript(args.relink_to ?? "");
         const script = buildToolScript(`
+          var relinkFrom = ${relinkList};
+          var relinked = null;
+          function __relinkMoved(root) {
+            var norm = function (p) { return String(p).replace(/\\\\/g, "/").replace(/\\/+$/, ""); };
+            var out = { relinked: 0, failed: [] };
+            var walk = function (bin) {
+              var count = __childCount(bin);
+              for (var i = 0; i < count; i++) {
+                var item = __childAt(bin, i);
+                if (!item) continue;
+                if (__isBinItem(item)) { walk(item); continue; }
+                var media = "";
+                try { media = item.getMediaPath ? norm(item.getMediaPath()) : ""; } catch (eMedia) {}
+                for (var f = 0; media && f < relinkFrom.length; f++) {
+                  var from = norm(relinkFrom[f]) + "/";
+                  if (media.toLowerCase().indexOf(from.toLowerCase()) !== 0) continue;
+                  var moved = norm("${relinkTo}") + "/" + media.substring(from.length);
+                  var ok = false;
+                  try {
+                    if ((new File(moved)).exists && item.canChangeMediaPath()) {
+                      item.changeMediaPath(moved, true);
+                      ok = norm(item.getMediaPath()).toLowerCase() === moved.toLowerCase();
+                    }
+                  } catch (eChange) {}
+                  if (ok) out.relinked++;
+                  else out.failed.push(media);
+                  break;
+                }
+              }
+            };
+            walk(root);
+            return out;
+          }
           if (!(new File("${target}")).exists) return __error("Project file not found: ${target}");
           var existing = __findOpenProject("${target}");
           var alreadyOpen = !!existing;
@@ -123,15 +167,17 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
               }
             }
           } else if (!existing) {
-            opened = ${suppress} ? app.openDocument("${target}", true) : app.openDocument("${target}");
+            if (relinkFrom.length) opened = app.openDocument("${target}", ${suppress}, true, true);
+            else opened = ${suppress} ? app.openDocument("${target}", true) : app.openDocument("${target}");
           }
           var project = app.project;
           if (!project || __normProjectPath(project.path) !== __normProjectPath("${target}")) {
             return __error("Premiere did not open " + "${target}" + " as the active project" + (opened === false ? " (openDocument returned false)" : "") + "; the active project is " + (project ? project.path : "none") + ".");
           }
+          if (relinkFrom.length) relinked = __relinkMoved(project.rootItem);
           var activeSeq = null;
           try { activeSeq = project.activeSequence ? project.activeSequence.name : null; } catch (eSeq) {}
-          return __result({ opened: true, verified: true, alreadyOpen: alreadyOpen, activatedVia: activatedVia, name: project.name, path: project.path, activeSequence: activeSeq, openProjects: __openProjectPaths() });
+          return __result({ opened: true, verified: true, alreadyOpen: alreadyOpen, activatedVia: activatedVia, name: project.name, path: project.path, activeSequence: activeSeq, openProjects: __openProjectPaths(), relinked: relinked });
         `);
         return sendCommand(script, bridgeOptions);
       },

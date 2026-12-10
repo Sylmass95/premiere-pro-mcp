@@ -75,7 +75,7 @@ function host() {
   function File(this: { exists: boolean }, path: string) { this.exists = files.has(path); }
   mockedSendCommand.mockImplementation(async (script: string) =>
     JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, { app, File }))));
-  return { app, open, main };
+  return { app, open, main, files };
 }
 
 describe("project lifecycle tools", () => {
@@ -122,6 +122,36 @@ describe("project lifecycle tools", () => {
     await tools.open_project.handler({ path: "/p/Other.prproj" });
     await tools.open_project.handler({ path: "/p/Other.prproj", suppress_conversion_dialog: true });
     expect(calls).toEqual([["/p/Other.prproj"], ["/p/Other.prproj", true]]);
+  });
+
+  it("opens a moved project without the Link Media dialog and relinks what was under its former folder", async () => {
+    const { app, open, main, files } = host();
+    open.splice(1, 1);
+    app.project = main;
+    files.add("/p/02_AUDIO/A_voice.wav").add("/p/04_MOTIONS/EP_motions.aep");
+    const calls: unknown[][] = [];
+    const item = (path: string, canChange = true) => {
+      const it = { type: 1, name: path.split("/").pop(), path, getMediaPath: () => it.path, canChangeMediaPath: () => canChange,
+        changeMediaPath: (p: string) => { if (canChange) it.path = p; return true; } };
+      return it;
+    };
+    const voice = item("/old/EP/02_AUDIO/A_voice.wav");
+    const comp = item("/old/EP/04_MOTIONS/EP_motions.aep", false);
+    const rush = item("/Volumes/NAS/RUSHS/C0001.MP4");
+    const gone = item("/old/EP/03_BROLL/absent.mp4");
+    const bin = { type: 2, name: "bin", children: Object.assign({ numItems: 2 }, [comp, gone]) };
+    app.openDocument = (...args: unknown[]) => {
+      calls.push(args);
+      const opened = { ...main, path: "/p/Other.prproj", rootItem: { children: Object.assign({ numItems: 3 }, [voice, rush, bin]) } };
+      open.push(opened as Proj);
+      app.project = opened;
+      return true;
+    };
+    const done = (await tools.open_project.handler({ path: "/p/Other.prproj", relink_from: ["/old/EP"], relink_to: "/p" })) as Result;
+    expect(calls).toEqual([["/p/Other.prproj", false, true, true]]);
+    expect(voice.path).toBe("/p/02_AUDIO/A_voice.wav");
+    expect(rush.path).toBe("/Volumes/NAS/RUSHS/C0001.MP4");
+    expect(done.data?.relinked).toEqual({ relinked: 1, failed: ["/old/EP/04_MOTIONS/EP_motions.aep", "/old/EP/03_BROLL/absent.mp4"] });
   });
 
   it("fails honestly for a missing project file", async () => {
